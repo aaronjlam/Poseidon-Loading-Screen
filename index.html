@@ -1,0 +1,1075 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Poseidon — Loading</title>
+<style>
+  :root {
+    /* sampled from the artwork's own background so the two blend */
+    --navy: #011a2c;   /* rgb(1,26,44): the art's edge colour */
+    --deep: #000c17;
+    --gold: #d8b46a;
+    --gold-hi: #f6e2a8;
+    --foam: #a9d6ef;
+    /* Fade the square image to nothing before its edges; two small extra areas keep the
+       trident tips and the bottom ornament tip visible (mask layers add together). */
+    --art-mask:
+      radial-gradient(circle at 50% 50%, #000 61%, transparent 73%),
+      radial-gradient(ellipse 19% 19% at 30% 5%, #000 60%, transparent 100%),
+      radial-gradient(ellipse 6% 9% at 50% 94%, #000 40%, transparent 100%);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    /* The page background IS the artwork: its empty top-left corner, blown up to fill the screen.
+       Same pixels, same colour handling, so the emblem's edge has nothing to contrast with. */
+    background: var(--navy) url("poseidon.webp") 0 0 / 900vmax auto no-repeat;
+    color: var(--gold);
+    font-family: "Cinzel", "Trajan Pro", "Times New Roman", serif;
+    overflow: hidden;
+    display: grid;
+    place-items: center;
+  }
+
+  /* ---------- caustic light: two drifting blurred blobs ---------- */
+  .caustics::before, .caustics::after {
+    content: ""; position: fixed; inset: -20%;
+    background:
+      radial-gradient(circle at 30% 30%, rgba(30,110,160,.06) 0 12%, transparent 30%),
+      radial-gradient(circle at 70% 60%, rgba(30,110,160,.05) 0 10%, transparent 28%);
+    filter: blur(30px);
+    animation: drift 18s ease-in-out infinite alternate;
+    pointer-events: none;
+    /* above the emblem, so the art and the page get the same light */
+    z-index: 1; mix-blend-mode: screen;
+  }
+  .caustics::after { animation-duration: 24s; animation-direction: alternate-reverse; }
+  @keyframes drift { to { transform: translate(6%, -4%) rotate(8deg); } }
+
+  /* ---------- vignette laid over everything, art included, so it darkens both alike ---------- */
+  @property --tight { syntax: '<number>'; inherits: true; initial-value: 0; }
+  .vignette {
+    position: fixed; inset: 0; pointer-events: none; z-index: 2;
+    transition: --tight .6s ease-out;   /* the script changes the duration for the ending */
+    /* --tight goes 0 → 1 with loading progress: the dark closes in as tension builds */
+    --tight: 0;
+    background: radial-gradient(circle at 50% 40%,
+      transparent 0 calc(42vmin - var(--tight) * 6vmin),
+      rgba(0,6,14, calc(.75 + var(--tight) * .2)) calc(120vmin - var(--tight) * 50vmin));
+  }
+
+  /* ---------- film grain: the artwork is textured, so the page is too ---------- */
+  .grain {
+    position: fixed; inset: 0; pointer-events: none; z-index: 2;
+    opacity: .09; mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 1.4 -.2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+
+  /* ---------- bubbles ---------- */
+  .bubbles { position: fixed; inset: 0; pointer-events: none; }
+  .bubble {
+    position: absolute; bottom: -20px; border-radius: 50%;
+    border: 1px solid rgba(169,214,239,.45);
+    background: radial-gradient(circle at 30% 30%, rgba(255,255,255,.35), transparent 60%);
+    animation: rise linear infinite;
+  }
+  @keyframes rise {
+    0%   { transform: translate(0, 0); opacity: 0; }
+    10%  { opacity: .8; }
+    100% { transform: translate(var(--sway), -110vh); opacity: 0; }
+  }
+
+  /* ---------- stage ---------- */
+  .stage {
+    position: relative;
+    display: flex; flex-direction: column; align-items: center; gap: 2.2vmin;
+    opacity: 0;
+  }
+  /* the emblem only rises out of the dark once the visitor has tapped to awaken */
+  .awake .stage { animation: fadeIn 1.6s ease-out .3s forwards; }
+  @keyframes fadeIn { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+
+  .emblem {
+    position: relative;
+    width: min(72vmin, 640px);
+    aspect-ratio: 1;
+    isolation: isolate;
+    /* The heartbeat is driven from JavaScript (see "heartbeat" in the script) so its speed
+       can follow the loading progress and stay in step with the sound. */
+  }
+  /* after he's ready for battle (see .battle .emblem): a slow, calm breath */
+  @keyframes breathe { 50% { transform: scale(1.015); } }
+
+  /* blue-white aura behind the art that flares on every beat */
+  .beatglow {
+    position: absolute; inset: 6%; z-index: 0; border-radius: 50%; pointer-events: none;
+    background: radial-gradient(circle, rgba(150,210,255,.7) 0%, rgba(40,130,220,.35) 45%, transparent 70%);
+    filter: blur(24px);
+    opacity: 0;
+  }
+
+  .emblem .art {
+    position: relative; z-index: 1;
+    width: 100%; height: 100%; display: block; overflow: visible;
+    /* fade the square edges into the page so it doesn't look like a pasted box */
+    -webkit-mask-image: var(--art-mask);
+            mask-image: var(--art-mask);
+  }
+
+  /* glint sweeping across the artwork, clipped to the same mask */
+  .glint {
+    position: absolute; inset: 0; pointer-events: none; z-index: 2;
+    -webkit-mask-image: var(--art-mask);
+            mask-image: var(--art-mask);
+    background: linear-gradient(105deg, transparent 40%, rgba(255,240,200,.28) 50%, transparent 60%);
+    background-size: 300% 100%;
+    mix-blend-mode: screen;
+    animation: glint 4.5s ease-in-out infinite;
+  }
+  @keyframes glint { 0% { background-position: 150% 0; } 60%,100% { background-position: -50% 0; } }
+
+  /* rotating gold rings laid over the circle in the artwork */
+  .rings { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+
+  /* ---------- Poseidon cut-out layer: "battle ready" lunge at 100% ---------- */
+  /* transform-origin is in image pixels (view-box), set near his hips so he leans toward the viewer */
+  .figure {
+    position: absolute; inset: 0; z-index: 1;
+    width: 100%; height: 100%; overflow: visible; pointer-events: none;
+  }
+  .fig-lunge, .fig-idle { transform-box: view-box; transform-origin: 640px 820px; }
+  .battle .fig-lunge { animation: lunge 1.3s cubic-bezier(.3,0,.2,1) forwards; }
+  .battle .fig-idle  { animation: battleIdle 3.2s ease-in-out 1.3s infinite; }
+  .battle .fig-lunge image { filter: drop-shadow(0 30px 34px rgba(0,0,0,.75)); }
+  /* The thrust peak lands at 57% of 1.3 s = 740 ms: THRUST_MS in the script, when the strike sounds.
+     He comes toward the viewer (scale) and down into the frame (translateY +) so the
+     trident stays on screen even at full size. */
+  @keyframes lunge {
+    0%   { transform: none; }
+    25%  { transform: translate(12px, 22px) scale(.94) rotate(1.6deg); }      /* wind-up: coil back and down */
+    57%  { transform: translate(-30px, 40px) scale(1.24) rotate(-3.4deg); }   /* thrust: the strike */
+    70%  { transform: translate(-22px, 34px) scale(1.16) rotate(-2.2deg); }   /* recoil */
+    100% { transform: translate(-24px, 36px) scale(1.18) rotate(-2.5deg); }   /* hold, ready */
+  }
+  .plate { opacity: 0; transition: opacity .35s ease-out; }
+  .battle .plate { opacity: 1; }
+  @keyframes battleIdle { 50% { transform: translateY(-5px) scale(1.006); } }
+
+  /* ---------- trident glow: all of it lights at the impact (740 ms after .battle) ---------- */
+  .flash, .trident-glow, .rays { opacity: 0; mix-blend-mode: screen; }   /* screen = light adds up */
+  .flash { transform-box: fill-box; transform-origin: center; }
+  .battle .flash { animation: flash 1.4s ease-out .72s forwards, tipPulse 2.4s ease-in-out 2.2s infinite; }
+  @keyframes flash {
+    0%   { opacity: 0; transform: scale(.3); }
+    12%  { opacity: 1; transform: scale(1.9); }      /* blinding */
+    100% { opacity: .75; transform: scale(1); }
+  }
+  @keyframes tipPulse { 0%,100% { opacity: .75; } 50% { opacity: .45; } }
+
+  .battle .trident-glow { animation: tridentFlare 2.2s ease-out .72s forwards, tridentPulse 3s ease-in-out 3s infinite; }
+  @keyframes tridentFlare {
+    0%   { opacity: 0; }
+    5%   { opacity: 1; }                              /* white-hot at the strike */
+    35%  { opacity: .85; }
+    100% { opacity: .55; }                            /* then keeps burning gold */
+  }
+  @keyframes tridentPulse { 0%,100% { opacity: .55; } 50% { opacity: .3; } }
+
+  .rays { transform-box: view-box; transform-origin: 391px 14px; }
+  .battle .rays { animation: rays .9s ease-out .72s forwards; }
+  @keyframes rays {
+    0%   { opacity: 0; transform: scale(.2); }
+    15%  { opacity: 1; transform: scale(1); }
+    100% { opacity: 0; transform: scale(1.8); }
+  }
+
+  .shock { opacity: 0; transform-origin: 627px 590px; transform-box: view-box; }
+  .battle .shock { animation: shock 1.2s ease-out .78s forwards; }
+  @keyframes shock { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.35); } }
+
+  /* the impact quake is driven from the script (quake()), in step with the sound */
+  .battle .emblem { animation: breathe 6s ease-in-out 2s infinite; }
+
+  /* white-blue flash at the moment of impact */
+  .impact-flash {
+    position: fixed; inset: 0; z-index: 3; pointer-events: none; opacity: 0;
+    background: radial-gradient(circle at 50% 40%, rgba(225,242,255,.95), rgba(110,170,255,.35) 40%, transparent 75%);
+    mix-blend-mode: screen;
+  }
+  .impact .impact-flash { animation: impactFlash 1.6s ease-out forwards; }
+  @keyframes impactFlash { 0% { opacity: 0; } 3% { opacity: 1; } 100% { opacity: 0; } }
+
+  /* ---------- progress ---------- */
+  .loader { width: min(56vmin, 480px); text-align: center; }
+  .bar {
+    position: relative; height: 6px; border-radius: 3px;
+    background: rgba(216,180,106,.15);
+    border: 1px solid rgba(216,180,106,.35);
+    overflow: hidden;
+  }
+  .fill {
+    position: absolute; inset: 0 auto 0 0; width: 0%;
+    background: linear-gradient(90deg, #6e5428, var(--gold), var(--gold-hi));
+    box-shadow: 0 0 12px rgba(246,226,168,.7);
+    transition: width .25s ease-out;
+  }
+  /* moving wave highlight inside the fill */
+  .fill::after {
+    content: ""; position: absolute; inset: 0;
+    background: repeating-linear-gradient(110deg, transparent 0 14px, rgba(255,255,255,.25) 14px 20px);
+    animation: flow 1s linear infinite;
+  }
+  @keyframes flow { to { background-position: 34px 0; } }
+
+  .meta {
+    display: flex; justify-content: space-between;
+    margin-top: 1.2vmin;
+    font-size: clamp(11px, 1.6vmin, 15px);
+    letter-spacing: .25em; text-transform: uppercase;
+  }
+  .tip { color: var(--foam); opacity: .8; transition: opacity .5s; }
+  .pct { color: var(--gold-hi); font-variant-numeric: tabular-nums; }
+
+  .prompt {
+    margin-top: 2vmin; height: 1.4em;
+    font-size: clamp(12px, 2vmin, 18px); letter-spacing: .4em;
+    color: var(--gold-hi); opacity: 0;
+  }
+  .ready .prompt { animation: pulse 1.8s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { opacity: .25; } 50% { opacity: 1; } }
+
+  /* ---------- sound toggle ---------- */
+  .sound {
+    position: fixed; right: 3vmin; bottom: 3vmin; z-index: 3;
+    display: flex; align-items: center; gap: .6em;
+    padding: .55em 1em; border-radius: 999px;
+    background: rgba(0,12,24,.55); color: var(--gold-hi);
+    border: 1px solid rgba(216,180,106,.45);
+    font: inherit; font-size: clamp(11px, 1.5vmin, 14px); letter-spacing: .2em; text-transform: uppercase;
+    cursor: pointer;
+  }
+  .sound:hover { border-color: var(--gold-hi); }
+  .sound:focus-visible { outline: 2px solid var(--gold-hi); outline-offset: 3px; }
+  .sound svg { width: 1.4em; height: 1.4em; }
+  .sound .wave { transition: opacity .2s; }
+  .sound[aria-pressed="false"] .wave { opacity: 0; }
+  .sound[aria-pressed="true"]  .cross { opacity: 0; }
+
+  /* ---------- "Tap to awaken": a click is needed before browsers allow sound ---------- */
+  .awaken {
+    position: fixed; inset: 0; z-index: 4;
+    display: grid; place-content: center; justify-items: center; gap: 2.4vmin;
+    border: 0; cursor: pointer; color: var(--gold-hi); font: inherit;
+    background: radial-gradient(circle at 50% 45%, rgba(1,26,44,.55) 0, rgba(0,6,14,.97) 70vmin);
+    transition: opacity 1s ease, visibility 0s linear 1s;
+  }
+  .awaken:focus-visible { outline: none; }
+  .awaken:focus-visible .awaken-title { text-shadow: 0 0 18px rgba(246,226,168,.9); }
+  .awaken-trident { width: clamp(40px, 9vmin, 80px); color: var(--gold); opacity: .85;
+                    filter: drop-shadow(0 0 10px rgba(216,180,106,.5));
+                    animation: tridentGlow 2.6s ease-in-out infinite; }
+  @keyframes tridentGlow { 50% { opacity: .45; filter: drop-shadow(0 0 2px rgba(216,180,106,.2)); } }
+  .awaken-title {
+    font-size: clamp(18px, 4vmin, 40px); letter-spacing: .5em; text-transform: uppercase;
+    padding-left: .5em; /* balances the trailing letter-spacing */
+    animation: pulse 2.6s ease-in-out infinite;
+  }
+  .awaken-sub {
+    display: flex; align-items: center; gap: .6em;
+    font-size: clamp(10px, 1.5vmin, 13px); letter-spacing: .3em; text-transform: uppercase;
+    color: var(--foam); opacity: .7;
+  }
+  .awaken-sub svg { width: 1.4em; height: 1.4em; }
+  .awake .awaken { opacity: 0; visibility: hidden; pointer-events: none; }
+  .sound { opacity: 0; transition: opacity .8s ease 1.5s; }
+  .awake .sound { opacity: 1; }
+
+  /* exit transition */
+  body.leaving .stage { animation: dive 1.1s ease-in forwards; }
+  @keyframes dive { to { opacity: 0; transform: scale(1.25); filter: blur(6px); } }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; }
+    .stage { opacity: 1; }
+  }
+</style>
+</head>
+<body class="caustics">
+  <div class="bubbles" id="bubbles"></div>
+  <div class="vignette"></div>
+  <div class="grain"></div>
+  <div class="impact-flash"></div>
+
+  <main class="stage" id="stage">
+    <div class="emblem">
+      <div class="beatglow"></div>
+      <!-- The art is drawn three times, in image-pixel coordinates (1254 x 1254):
+           1. the untouched image,
+           2. a copy run through a water-ripple filter, masked to the waves only,
+           3. a copy masked to Poseidon + trident, which lunges forward at 100%. -->
+      <svg class="art" viewBox="0 0 1254 1254" role="img" aria-label="Poseidon">
+        <defs>
+          <!-- Ripple: animated noise pushes pixels sideways/up-down -->
+          <filter id="ripple" filterUnits="userSpaceOnUse" x="0" y="0" width="1254" height="1254">
+            <feTurbulence type="fractalNoise" baseFrequency="0.011 0.028" numOctaves="2" seed="7" result="noise">
+              <animate attributeName="baseFrequency" dur="9s" repeatCount="indefinite"
+                       values="0.011 0.028; 0.014 0.036; 0.010 0.031; 0.011 0.028"/>
+            </feTurbulence>
+            <feDisplacementMap id="rippleMap" in="SourceGraphic" in2="noise" scale="16"
+                               xChannelSelector="R" yChannelSelector="G"/>
+          </filter>
+
+          <filter id="feather" x="-10%" y="-10%" width="120%" height="120%">
+            <feGaussianBlur stdDeviation="9"/>
+          </filter>
+          <filter id="plateFx" x="-15%" y="-15%" width="130%" height="130%">
+            <!-- grown enough to fully cover the original, blurred enough to read as a soft cast shadow -->
+            <feMorphology in="SourceAlpha" operator="dilate" radius="13" result="grown"/>
+            <feGaussianBlur in="grown" stdDeviation="13" result="soft"/>
+            <feFlood flood-color="#00111e"/>
+            <feComposite in2="soft" operator="in"/>
+          </filter>
+          <filter id="featherSoft" x="-10%" y="-10%" width="120%" height="120%">
+            <feGaussianBlur stdDeviation="5"/>
+          </filter>
+
+          <!-- Where the water is (white = ripple) -->
+          <mask id="waterMask" maskUnits="userSpaceOnUse" x="0" y="0" width="1254" height="1254">
+            <g filter="url(#feather)" fill="#fff">
+              <polygon points="870,140 1010,120 1150,290 1160,830 1060,860 1060,640 900,640 890,560 890,330 830,210"/>
+              <ellipse cx="300" cy="735" rx="175" ry="115"/>
+              <ellipse cx="720" cy="825" rx="340" ry="60"/>
+              <ellipse cx="625" cy="1068" rx="215" ry="50"/>
+            </g>
+            <!-- keep the open hand steady -->
+            <ellipse cx="960" cy="725" rx="80" ry="60" fill="#000" filter="url(#feather)"/>
+          </mask>
+
+          <!-- Poseidon + trident cut-out; fades out at the waist so he rises from the water -->
+          <linearGradient id="waistFade" gradientUnits="userSpaceOnUse" x1="0" y1="690" x2="0" y2="800">
+            <stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#000"/>
+          </linearGradient>
+          <mask id="figMask" maskUnits="userSpaceOnUse" x="0" y="0" width="1254" height="1254">
+            <polygon filter="url(#featherSoft)" fill="url(#waistFade)" points="
+              290,95 330,88 362,135 380,8 402,8 420,135 455,88 497,95 482,205 425,262 408,268
+              408,415 440,430 470,470 515,470 525,400 560,300 585,230 600,170 680,160 760,215
+              800,270 860,330 880,450 875,550 900,640 880,690 1000,655 1055,690 1045,790
+              860,800 600,800 440,790 405,770 378,775 376,580 335,575 322,500 330,420 375,410
+              378,268 360,262 300,205"/>
+          </mask>
+
+          <radialGradient id="spark">
+            <stop offset="0" stop-color="#fffbe8"/>
+            <stop offset=".35" stop-color="#f6e2a8" stop-opacity=".8"/>
+            <stop offset="1" stop-color="#f6e2a8" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+
+        <image href="poseidon.webp" width="1254" height="1254"/>
+        <image href="poseidon.webp" width="1254" height="1254" filter="url(#ripple)" mask="url(#waterMask)"/>
+
+        <!-- Shadow plate: the cut-out's silhouette, grown a little, blurred and filled dark.
+             It fades in as he lunges, hiding the original Poseidon/trident left behind in the
+             base image, and reads as the shadow he casts on the disc. -->
+        <image class="plate" href="poseidon-figure.png" x="270" y="0" width="800" height="830"
+               mask="url(#figMask)" filter="url(#plateFx)"/>
+
+      </svg>
+      <!-- Poseidon himself, in his own layer on top of the art and outside its edge fade, so the
+           lunge can carry him (and the trident) past the image's square without being cut off.
+           Same viewBox as the art, so at rest he sits exactly over the original. -->
+      <svg class="figure" viewBox="0 0 1254 1254" aria-hidden="true">
+        <g class="fig-lunge"><g class="fig-idle">
+          <!-- poseidon-figure.png: AI background-removed cut-out of the 800x830 crop taken at (270, 0).
+               Its own transparency gives clean edges; figMask just trims off the waves,
+               the ring fragments it kept, and fades him out at the waist. -->
+          <image href="poseidon-figure.png" x="270" y="0" width="800" height="830" mask="url(#figMask)"/>
+          <defs>
+            <!-- just the trident: tines + the shaft above and below his hand (the hand stays unlit) -->
+            <mask id="tridentMask" maskUnits="userSpaceOnUse" x="0" y="0" width="1254" height="1254">
+              <g fill="#fff">
+                <polygon points="282,85 335,80 368,130 380,0 404,0 418,130 452,80 505,88 488,210 428,268 360,268 298,210"/>
+                <rect x="368" y="260" width="44" height="160"/>
+                <rect x="366" y="572" width="44" height="200"/>
+              </g>
+            </mask>
+            <!-- turns the trident's own pixels into white-gold light with a wide halo -->
+            <filter id="tridentGlowFx" x="-40%" y="-40%" width="180%" height="180%">
+              <feFlood flood-color="#fff3c4"/>
+              <feComposite in2="SourceAlpha" operator="in" result="core"/>
+              <feGaussianBlur in="core" stdDeviation="5"  result="near"/>
+              <feGaussianBlur in="core" stdDeviation="18" result="far"/>
+              <feFlood flood-color="#ffd36b"/>
+              <feComposite in2="far" operator="in" result="farGold"/>
+              <feMerge>
+                <feMergeNode in="farGold"/><feMergeNode in="farGold"/>
+                <feMergeNode in="near"/><feMergeNode in="core"/>
+              </feMerge>
+            </filter>
+            <linearGradient id="ray" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="#fffbe8"/>
+              <stop offset="1" stop-color="#f6e2a8" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+
+          <!-- at impact the whole trident flares white-gold, then keeps a gold glow -->
+          <!-- mask first (on the image), glow second (on the group), so the halo isn't clipped -->
+          <g class="trident-glow" filter="url(#tridentGlowFx)">
+            <image href="poseidon-figure.png" x="270" y="0" width="800" height="830" mask="url(#tridentMask)"/>
+          </g>
+          <!-- a starburst from the centre tine -->
+          <g class="rays">
+            <path d="M391 14 h170" stroke="url(#ray)" stroke-width="5" stroke-linecap="round" transform="rotate(-90 391 14)"/>
+            <path d="M391 14 h130" stroke="url(#ray)" stroke-width="4" stroke-linecap="round" transform="rotate(-135 391 14)"/>
+            <path d="M391 14 h130" stroke="url(#ray)" stroke-width="4" stroke-linecap="round" transform="rotate(-45 391 14)"/>
+            <path d="M391 14 h100" stroke="url(#ray)" stroke-width="3" stroke-linecap="round" transform="rotate(-170 391 14)"/>
+            <path d="M391 14 h100" stroke="url(#ray)" stroke-width="3" stroke-linecap="round" transform="rotate(-10 391 14)"/>
+            <path d="M391 14 h80"  stroke="url(#ray)" stroke-width="3" stroke-linecap="round" transform="rotate(-112 391 14)"/>
+            <path d="M391 14 h80"  stroke="url(#ray)" stroke-width="3" stroke-linecap="round" transform="rotate(-68 391 14)"/>
+          </g>
+          <!-- the three tips burn brightest -->
+          <circle class="flash" cx="391" cy="20"  r="70" fill="url(#spark)"/>
+          <circle class="flash" cx="316" cy="104" r="52" fill="url(#spark)"/>
+          <circle class="flash" cx="480" cy="104" r="52" fill="url(#spark)"/>
+        </g></g>
+      </svg>
+      <div class="glint"></div>
+      <!-- viewBox matches the image's pixel size so circle coordinates line up with the art -->
+      <svg class="rings" viewBox="0 0 1254 1254" aria-hidden="true">
+        <defs>
+          <filter id="glow" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+        </defs>
+        <!-- one-off shockwave when he lunges at 100% -->
+        <circle class="shock" cx="627" cy="590" r="470" fill="none" stroke="#f6e2a8" stroke-width="6" filter="url(#glow)"/>
+      </svg>
+    </div>
+
+    <div class="loader">
+      <div class="bar"><div class="fill" id="fill"></div></div>
+      <div class="meta">
+        <span class="tip" id="tip">Summoning the tides</span>
+        <span class="pct" id="pct">0%</span>
+      </div>
+      <div class="prompt">Press any key</div>
+    </div>
+  </main>
+
+  <button class="awaken" id="awaken" type="button" autofocus aria-label="Tap to awaken and start, with sound">
+    <svg class="awaken-trident" viewBox="0 0 40 64" fill="currentColor" aria-hidden="true">
+      <path d="M20 0l3 11h-2v14h5V12l-2 1 3-9 3 9-2-1v15l-6 5v32h-4V32l-6-5V12l-2 1 3-9 3 9-2-1v13h5V11h-2z"/>
+    </svg>
+    <span class="awaken-title">Tap to awaken</span>
+    <span class="awaken-sub">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" fill-opacity=".25"/>
+        <path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/>
+      </svg>
+      Best with sound
+    </span>
+  </button>
+
+  <button class="sound" id="sound" type="button" aria-pressed="false">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+      <path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" fill="currentColor" fill-opacity=".25"/>
+      <path class="wave" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/>
+      <path class="cross" d="M16 9.5l5 5M21 9.5l-5 5"/>
+    </svg>
+    <span id="soundLabel">Sound off</span>
+  </button>
+
+<script>
+  // ---- bubbles ----
+  const bubbles = document.getElementById('bubbles');
+  for (let i = 0; i < 26; i++) {
+    const b = document.createElement('span');
+    const size = 3 + Math.random() * 10;
+    b.className = 'bubble';
+    b.style.cssText = `
+      left:${Math.random() * 100}vw; width:${size}px; height:${size}px;
+      animation-duration:${8 + Math.random() * 10}s;
+      animation-delay:${-Math.random() * 18}s;
+      --sway:${(Math.random() - .5) * 120}px;`;
+    bubbles.appendChild(b);
+  }
+
+  // =====================================================================
+  // ---- sound: everything is synthesized with the Web Audio API, no files ----
+  // =====================================================================
+  // One heart sound ("lub" or "dub"), written against any AudioContext so it can also be
+  // rendered offline to measure it.
+  //
+  // Laptop and phone speakers can't play much below ~150 Hz, and a pure low sine lives almost
+  // entirely down there, so on their own it is near silent. Three layers make it carry:
+  //   1. the deep pitch-dropping sine: felt on headphones and big speakers,
+  //   2. the same sine pushed through soft saturation: adds overtones at 2x/3x the pitch,
+  //      which small speakers do play and the ear reads as "deep",
+  //   3. a short band-passed noise "skin" thud and a knock in the 150-900 Hz range.
+  // A fresh soft-clipping node per use (sharing one node would route every sound through
+  // every earlier sound's filters); only the curve is shared.
+  const satCurve = (() => {
+    const n = 1024, curve = new Float32Array(n), drive = 6;
+    for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; curve[i] = Math.tanh(drive * x) / Math.tanh(drive); }
+    return curve;
+  })();
+  function saturator(ctx) {
+    const ws = ctx.createWaveShaper();
+    ws.curve = satCurve; ws.oversample = '2x';
+    return ws;
+  }
+  function envelope(g, when, peak, attack, release) {
+    g.gain.setValueAtTime(0.0001, when);
+    g.gain.exponentialRampToValueAtTime(peak, when + attack);
+    g.gain.exponentialRampToValueAtTime(0.0001, when + attack + release);
+  }
+  function heartSound(ctx, out, when, strength) {
+    // 1 + 2: deep body, clean and saturated
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.setValueAtTime(110, when);
+    o.frequency.exponentialRampToValueAtTime(48, when + .12);
+    envelope(g, when, strength, .006, .3);
+    const ws = saturator(ctx), wsGain = ctx.createGain(), bodyLp = ctx.createBiquadFilter();
+    const clean = ctx.createGain();
+    clean.gain.value = .45;                                     // sub layer: kept, but not dominant
+    wsGain.gain.value = .5;
+    bodyLp.type = 'lowpass'; bodyLp.frequency.value = 900;      // keep the overtones warm, not buzzy
+    o.connect(g); g.connect(clean); clean.connect(out);
+    g.connect(ws); ws.connect(bodyLp); bodyLp.connect(wsGain); wsGain.connect(out);
+    o.start(when); o.stop(when + .4);
+
+    // 3a: knock
+    const k = ctx.createOscillator(), kg = ctx.createGain();
+    k.type = 'triangle';
+    k.frequency.setValueAtTime(220, when);
+    k.frequency.exponentialRampToValueAtTime(95, when + .07);
+    envelope(kg, when, strength * .6, .003, .1);
+    k.connect(kg); kg.connect(out); k.start(when); k.stop(when + .14);
+
+    // 3b: skin thud
+    const len = Math.floor(ctx.sampleRate * .15), buf = ctx.createBuffer(1, len, ctx.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    const nz = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), ng = ctx.createGain();
+    nz.buffer = buf;
+    bp.type = 'bandpass'; bp.frequency.value = 380; bp.Q.value = 1.1;
+    envelope(ng, when, strength * .9, .002, .09);
+    nz.connect(bp); bp.connect(ng); ng.connect(out); nz.start(when); nz.stop(when + .15);
+  }
+
+  // ---------------------------------------------------------------------
+  // The ending: "the beginning of the end".
+  // A riser builds out of near-silence, cuts to nothing for a split second, then the strike:
+  // sub drop + punch + a distorted minor/tritone "braam" + a doom gong + an earthquake rumble
+  // + a dark wave crash, all into a long abyssal echo, with a distant aftershock a few seconds later.
+  // Written against any AudioContext so it can also be rendered offline and measured.
+  // ---------------------------------------------------------------------
+  function noiseBuffer(ctx, seconds, brown) {
+    const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * seconds), ctx.sampleRate), d = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < d.length; i++) {
+      const w = Math.random() * 2 - 1;
+      d[i] = brown ? (last = (last + .02 * w) / 1.02) * 3.5 : w;   // brown = deep, rolling noise
+    }
+    return buf;
+  }
+  function play(ctx, buffer, dest, when, dur) {
+    const s = ctx.createBufferSource(); s.buffer = buffer; s.connect(dest); s.start(when); s.stop(when + dur);
+  }
+  function filter(ctx, type, freq, q = .7) {
+    const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q; return f;
+  }
+  function gainNode(ctx, v) { const g = ctx.createGain(); g.gain.value = v; return g; }
+  // audible-on-small-speakers path for a deep sound: saturate, keep it warm
+  function withOvertones(ctx, src, out, amount, lp = 700) {
+    const ws = saturator(ctx), f = filter(ctx, 'lowpass', lp), g = gainNode(ctx, amount);
+    src.connect(ws); ws.connect(f); f.connect(g); g.connect(out);
+  }
+
+  // Build-up: filtered noise sweeping upwards + a rising growl + high shimmer, cut dead at `end`.
+  function riserSound(ctx, dest, start, end) {
+    const out = gainNode(ctx, .2); out.connect(dest);   // kept well under the strike so the hit has contrast
+    const dur = end - start, cut = end - .06;
+    const n1 = filter(ctx, 'bandpass', 150, 2.5), g1 = ctx.createGain();
+    n1.frequency.setValueAtTime(150, start);
+    n1.frequency.exponentialRampToValueAtTime(2800, cut);
+    g1.gain.setValueAtTime(.0001, start);
+    g1.gain.exponentialRampToValueAtTime(.45, cut);
+    g1.gain.setValueAtTime(0, cut);
+    play(ctx, noiseBuffer(ctx, dur + .1), n1, start, dur); n1.connect(g1); g1.connect(out);
+
+    const o = ctx.createOscillator(), g2 = ctx.createGain();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(38, start);
+    o.frequency.exponentialRampToValueAtTime(120, cut);
+    g2.gain.setValueAtTime(.0001, start);
+    g2.gain.exponentialRampToValueAtTime(.18, cut);
+    g2.gain.setValueAtTime(0, cut);
+    const lp = filter(ctx, 'lowpass', 400);
+    o.connect(lp); lp.connect(g2); g2.connect(out); withOvertones(ctx, g2, out, .3, 1200);
+    o.start(start); o.stop(end);
+
+    const hs = filter(ctx, 'highpass', 5000), g3 = ctx.createGain();
+    g3.gain.setValueAtTime(.0001, start);
+    g3.gain.exponentialRampToValueAtTime(.12, cut);
+    g3.gain.setValueAtTime(0, cut);
+    play(ctx, noiseBuffer(ctx, dur + .1), hs, start, dur); hs.connect(g3); g3.connect(out);
+  }
+
+  function doomSound(ctx, dest, n, scale = 1) {
+    const out = gainNode(ctx, .35); out.connect(dest);  // layers sum hot: trim so the limiter isn't crushing it
+    // 1. sub drop: the floor falls away
+    const sub = ctx.createOscillator(), sg = ctx.createGain();
+    sub.frequency.setValueAtTime(62, n);
+    sub.frequency.exponentialRampToValueAtTime(21, n + 3.5);
+    envelope(sg, n, 1 * scale, .005, 4.5);
+    sub.connect(sg); sg.connect(gainNode(ctx, .6)).connect(out);
+    withOvertones(ctx, sg, out, .5, 600);
+    sub.start(n); sub.stop(n + 5);
+
+    if (scale < 1) {                               // the distant aftershock is just sub + gong
+      gong(ctx, out, n, scale); return;
+    }
+
+    // 2. punch: the physical hit
+    const p = ctx.createOscillator(), pg = ctx.createGain();
+    p.type = 'triangle';
+    p.frequency.setValueAtTime(150, n);
+    p.frequency.exponentialRampToValueAtTime(38, n + .25);
+    envelope(pg, n, .9, .002, .35);
+    p.connect(pg); pg.connect(out); p.start(n); p.stop(n + .5);
+    const hitF = filter(ctx, 'lowpass', 1800), hitG = ctx.createGain();
+    hitF.frequency.setValueAtTime(1800, n);
+    hitF.frequency.exponentialRampToValueAtTime(250, n + .5);
+    envelope(hitG, n, .8, .002, .55);
+    play(ctx, noiseBuffer(ctx, .7), hitF, n, .7); hitF.connect(hitG); hitG.connect(out);
+
+    // 3. braam: D minor with a tritone (D, F, G#), detuned saws, distorted, filter blasts open
+    //    then closes, and the whole chord sags downward as it dies
+    const braamF = filter(ctx, 'lowpass', 120, 4), braamG = ctx.createGain(), braamMix = gainNode(ctx, .22);
+    braamF.frequency.setValueAtTime(120, n);
+    braamF.frequency.exponentialRampToValueAtTime(1700, n + .16);
+    braamF.frequency.exponentialRampToValueAtTime(240, n + 5);
+    braamG.gain.setValueAtTime(.0001, n);
+    braamG.gain.exponentialRampToValueAtTime(1, n + .06);
+    braamG.gain.setValueAtTime(1, n + 1.6);
+    braamG.gain.exponentialRampToValueAtTime(.0001, n + 6.5);
+    [36.71, 73.42, 87.31, 103.83, 146.83].forEach(f => {
+      [-8, 8].forEach((cents, side) => {
+        const o = ctx.createOscillator(), pan = ctx.createStereoPanner();
+        o.type = 'sawtooth'; o.frequency.value = f;
+        o.detune.setValueAtTime(cents, n);
+        o.detune.linearRampToValueAtTime(cents - 70, n + 6.5);   // sinking
+        pan.pan.value = side ? .6 : -.6;
+        o.connect(pan); pan.connect(braamMix); o.start(n); o.stop(n + 6.6);
+      });
+    });
+    const braamSat = saturator(ctx);
+    braamMix.connect(braamSat); braamSat.connect(braamF);
+    braamF.connect(braamG); braamG.connect(out);
+
+    // 4. doom gong
+    gong(ctx, out, n + .03, 1);
+
+    // 5. earthquake rumble: brown noise, trembling
+    const rF = filter(ctx, 'lowpass', 160), rG = ctx.createGain(), trem = ctx.createOscillator(), tremG = gainNode(ctx, .35);
+    envelope(rG, n, .9, .25, 7);
+    trem.frequency.value = 6.5; trem.connect(tremG); tremG.connect(rG.gain);
+    play(ctx, noiseBuffer(ctx, 8, true), rF, n, 8); rF.connect(rG); rG.connect(out);
+    withOvertones(ctx, rG, out, .35, 500);
+    trem.start(n); trem.stop(n + 8);
+
+    // 6. dark wave crash
+    const wF = filter(ctx, 'lowpass', 2200), wG = ctx.createGain();
+    wF.frequency.setValueAtTime(2200, n + .05);
+    wF.frequency.exponentialRampToValueAtTime(150, n + 2.8);
+    envelope(wG, n + .05, .5, .04, 2.8);
+    play(ctx, noiseBuffer(ctx, 3.2), wF, n + .05, 3.2); wF.connect(wG); wG.connect(out);
+  }
+
+  // ---------------------------------------------------------------------
+  // Electric crackle for the glowing trident.
+  //   * grains: tiny band-passed noise snaps at random (Poisson) times, sometimes in quick clusters
+  //   * arc buzz: a mains-like hum (98 Hz + harmonics), distorted and band-passed, whose volume
+  //     flickers every few milliseconds like an unstable arc
+  //   * zap: at the strike, a dense burst of snaps plus a downward-sweeping hiss
+  // Intensity follows the glow: violent at the impact, settling to a sparse fizz while it burns.
+  // The trident sits left of centre, so the sound does too.
+  // ---------------------------------------------------------------------
+  const crackleBuffers = new WeakMap();
+  function crackleNoise(ctx) {
+    if (!crackleBuffers.has(ctx)) crackleBuffers.set(ctx, noiseBuffer(ctx, .5));
+    return crackleBuffers.get(ctx);
+  }
+  function crackleGrains(ctx, out, from, to, perSec, level, pan = -.3) {
+    let t = from;
+    for (;;) {
+      t += -Math.log(1 - Math.random()) / perSec;                    // random spacing
+      if (t >= to) break;
+      const burst = Math.random() < .25 ? 2 + Math.floor(Math.random() * 4) : 1;
+      for (let b = 0; b < burst; b++) {
+        const when = t + b * (.006 + Math.random() * .014), len = .004 + Math.random() * .025;
+        const src = ctx.createBufferSource(); src.buffer = crackleNoise(ctx);
+        const bp = filter(ctx, 'bandpass', 1800 + Math.random() * 5500, 2 + Math.random() * 5);
+        const g = ctx.createGain(), p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-1, Math.min(1, pan + (Math.random() - .5) * .6));
+        envelope(g, when, level * (.3 + Math.random() * .7), .0008, len);
+        src.connect(bp); bp.connect(g); g.connect(p); p.connect(out);
+        src.start(when, Math.random() * .4, len + .01);
+      }
+    }
+  }
+  // The continuous arc hum; returns its volume control so it can be flickered and stopped.
+  function arcBuzz(ctx, out, start) {
+    const bp = filter(ctx, 'bandpass', 2200, 1.2), ws = saturator(ctx), g = ctx.createGain(), p = ctx.createStereoPanner();
+    g.gain.value = 0; p.pan.value = -.3;
+    const oscs = [98, 147.3, 196.5].map(f => {
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f;
+      o.detune.value = (Math.random() - .5) * 20; o.connect(bp); o.start(start); return o;
+    });
+    bp.connect(ws); ws.connect(g); g.connect(p); p.connect(out);
+    return { gain: g.gain, stop(when) { oscs.forEach(o => o.stop(when)); } };
+  }
+  // How electric it is `s` seconds after the strike: 1 at impact, settling to ~0.25.
+  const charge = s => .25 + .75 * Math.exp(-s / .7);
+  // Schedule the crackle between `from` and `to` (seconds on the audio clock).
+  function crackleWindow(ctx, out, buzz, hit, from, to) {
+    const c = charge(Math.max(0, from - hit));
+    crackleGrains(ctx, out, from, to, 4 + 70 * (c - .25), 1.1 * c + .2);
+    for (let t = from; t < to; t += .012 + Math.random() * .04) {   // the arc flickers
+      buzz.gain.setValueAtTime(Math.random() ** 2 * .2 * c, t);
+    }
+  }
+  function zapSound(ctx, out, hit) {
+    const src = ctx.createBufferSource(); src.buffer = noiseBuffer(ctx, .4);
+    const bp = filter(ctx, 'bandpass', 6000, 3), g = ctx.createGain(), p = ctx.createStereoPanner();
+    bp.frequency.setValueAtTime(7000, hit);
+    bp.frequency.exponentialRampToValueAtTime(700, hit + .28);
+    envelope(g, hit, .9, .002, .3); p.pan.value = -.3;
+    src.connect(bp); bp.connect(g); g.connect(p); p.connect(out); src.start(hit); src.stop(hit + .4);
+    crackleGrains(ctx, out, hit, hit + .5, 90, 1.8);                 // the burst of snaps
+  }
+
+  // A huge, low bell: inharmonic partials that ring for seconds, the low ones longest.
+  function gong(ctx, out, n, scale) {
+    [[1, .5, 7], [2.0, .25, 5], [2.76, .22, 4.5], [4.07, .14, 3.5], [5.4, .1, 2.8], [6.8, .07, 2.2], [8.9, .05, 1.6]]
+      .forEach(([ratio, amp, decay]) => {
+        const o = ctx.createOscillator(), g = ctx.createGain();
+        o.frequency.value = 58 * ratio;
+        envelope(g, n, amp * .5 * scale, .004, decay);
+        o.connect(g); g.connect(out); o.start(n); o.stop(n + decay + .1);
+      });
+  }
+
+  const audio = (() => {
+    let ctx = null, out, abyss, droneGain, droneFilter, enabled = false;
+    let crackle = null;   // the trident's ongoing crackle, once it has ignited
+
+    // Keep about 1.5 s of crackle scheduled ahead of the audio clock (enough to survive a
+    // throttled timer in a background tab).
+    function keepCrackling() {
+      if (!crackle) return;
+      const ahead = ctx.currentTime + 1.5;
+      if (ahead <= crackle.until) return;
+      crackleWindow(ctx, out, crackle.buzz, crackle.hit, crackle.until, ahead);
+      crackle.until = ahead;
+    }
+
+    // Random noise that dies away: used as a "room" so every hit has a dark, cavernous tail.
+    function impulse(seconds, decay) {
+      const len = ctx.sampleRate * seconds, buf = ctx.createBuffer(2, len, ctx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buf.getChannelData(ch);
+        for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len) ** decay;
+      }
+      return buf;
+    }
+
+    function init() {
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      // fast, hard compressor acting as a limiter, so the strike can be huge without clipping
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -14; comp.ratio.value = 12; comp.knee.value = 6;
+      comp.attack.value = .003; comp.release.value = .25;
+      out = ctx.createGain(); out.gain.value = 0;              // master volume, faded in on enable
+      const room = ctx.createConvolver(); room.buffer = impulse(3, 2.6);
+      const wet = ctx.createGain(); wet.gain.value = .3;
+      out.connect(comp); out.connect(room); room.connect(wet); wet.connect(comp);
+      comp.connect(ctx.destination);
+      // the abyss: a 7-second echo used only by the ending, so the strike rolls on into the deep
+      abyss = ctx.createGain();
+      const abyssVerb = ctx.createConvolver(); abyssVerb.buffer = impulse(7, 1.7);
+      const abyssWet = ctx.createGain(); abyssWet.gain.value = .55;
+      abyss.connect(out); abyss.connect(abyssVerb); abyssVerb.connect(abyssWet); abyssWet.connect(comp);
+
+      // Low drone underneath: detuned saws beat against each other; it gets louder and
+      // brighter as loading progresses (see tension()).
+      droneFilter = ctx.createBiquadFilter();
+      droneFilter.type = 'lowpass'; droneFilter.frequency.value = 80; droneFilter.Q.value = 5;
+      droneGain = ctx.createGain(); droneGain.gain.value = 0;
+      [[41.2, 'sawtooth'], [41.7, 'sawtooth'], [61.8, 'triangle']].forEach(([f, type]) => {
+        const o = ctx.createOscillator(); o.type = type; o.frequency.value = f;
+        o.connect(droneFilter); o.start();
+      });
+      droneFilter.connect(droneGain); droneGain.connect(out);
+    }
+
+    function thump(when, strength) { heartSound(ctx, out, when, strength); }
+
+    return {
+      get enabled() { return enabled; },
+      async enable() {
+        try {
+          if (!ctx) init();
+          await ctx.resume();
+        } catch { return false; }          // audio refused: the page carries on silently
+        if (ctx.state !== 'running') return false;
+        enabled = true;
+        out.gain.cancelScheduledValues(ctx.currentTime);
+        out.gain.setTargetAtTime(.9, ctx.currentTime, .15);
+        return true;
+      },
+      disable() {
+        enabled = false;
+        if (ctx) out.gain.setTargetAtTime(0, ctx.currentTime, .08);
+      },
+      // "lub" then a softer "dub" 0.21 s later, matching the visual beat
+      beat(t) {
+        if (!enabled) return;
+        const now = ctx.currentTime + .01, s = .5 + .5 * t;
+        thump(now, s);
+        thump(now + .21, s * .6);
+      },
+      // t = 0..1 loading progress: the drone swells and opens up
+      tension(t) {
+        if (!ctx) return;
+        const n = ctx.currentTime;
+        droneGain.gain.setTargetAtTime(.012 + .17 * t * t, n, .4);
+        droneFilter.frequency.setTargetAtTime(80 + 280 * t * t, n, .4);
+      },
+      // The ending, scheduled on the audio clock so the hit lands exactly `impactIn` seconds from now:
+      // the drone drains away, the riser builds, a dead stop, the strike, an aftershock,
+      // and finally a low, ominous hum that never quite resolves.
+      strike(impactIn) {
+        if (!enabled) return;
+        const n = ctx.currentTime, hit = n + impactIn;
+        droneGain.gain.cancelScheduledValues(n);
+        droneGain.gain.setTargetAtTime(0, n, impactIn / 4);         // the world goes quiet...
+        riserSound(ctx, out, n, hit);                                // ...while something rises
+        doomSound(ctx, abyss, hit);                                  // the strike
+        doomSound(ctx, abyss, hit + 3.6, .35);                       // a distant aftershock
+        // the trident ignites: a zap, then crackling for as long as it glows
+        zapSound(ctx, out, hit);
+        crackle = { buzz: arcBuzz(ctx, out, hit), hit, until: hit };
+        crackle.timer = setInterval(keepCrackling, 400);
+        droneFilter.frequency.setValueAtTime(70, hit);
+        droneGain.gain.setTargetAtTime(.07, hit + 6, 2);             // what's left: a low dread
+      },
+      fadeOut() {
+        if (!ctx) return;
+        out.gain.setTargetAtTime(0, ctx.currentTime, .35);
+        if (crackle) {
+          clearInterval(crackle.timer);
+          crackle.buzz.gain.cancelScheduledValues(ctx.currentTime);
+          crackle.buzz.gain.setTargetAtTime(0, ctx.currentTime, .1);
+          crackle.buzz.stop(ctx.currentTime + 1.5);
+          crackle = null;
+        }
+      }
+    };
+  })();
+
+  // ---- sound toggle ----
+  // Browsers block sound until the visitor interacts with the page; the "Tap to awaken" tap
+  // is that interaction (see awaken()). The button lets them mute/unmute afterwards, and a
+  // mute is remembered for their next visit.
+  const soundBtn = document.getElementById('sound');
+  const soundLabel = document.getElementById('soundLabel');
+  // storage can be missing or throw (e.g. in a sandboxed frame): the page works without it
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+  };
+  let userMuted = store.get('poseidon-muted') === '1';
+
+  function reflectSound() {
+    soundBtn.setAttribute('aria-pressed', String(audio.enabled));
+    soundLabel.textContent = audio.enabled ? 'Sound on' : 'Sound off';
+  }
+  async function soundOn() {
+    if (await audio.enable()) audio.tension(progress / 100);
+    reflectSound();
+  }
+  soundBtn.addEventListener('pointerdown', e => e.stopPropagation());   // don't count as "press any key"
+  soundBtn.addEventListener('keydown', e => e.stopPropagation());
+  soundBtn.addEventListener('click', async () => {
+    if (audio.enabled) { audio.disable(); userMuted = true; }
+    else { userMuted = false; await soundOn(); }
+    store.set('poseidon-muted', userMuted ? '1' : '0');
+    reflectSound();
+  });
+  reflectSound();
+
+  // =====================================================================
+  // ---- heartbeat: speeds up as loading nears 100% ----
+  // =====================================================================
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const emblem = document.querySelector('.emblem');
+  const glow = document.querySelector('.beatglow');
+  const vignette = document.querySelector('.vignette');
+  // 46 bpm at 0% (slow, heavy) → 120 bpm at 100% (racing). The curve keeps most of the
+  // acceleration for the last third, where the tension should peak.
+  const bpm = p => 46 + 74 * Math.pow(p / 100, 1.6);
+  let beating = true;
+
+  function heartbeat() {
+    if (!beating) return;
+    const t = progress / 100;
+    const period = 60000 / bpm(progress);
+    const dur = Math.min(520, period);               // lub at 12%, dub at ~210 ms, then rest
+    const lub = 1 + .035 + .03 * t, dub = 1 + (.035 + .03 * t) * .6;
+    if (!reduceMotion) {
+      emblem.animate([
+        { transform: 'scale(1)' },
+        { transform: `scale(${lub})`, offset: .12 },
+        { transform: 'scale(1)',      offset: .3 },
+        { transform: `scale(${dub})`, offset: .42 },
+        { transform: 'scale(1)',      offset: .7 },
+        { transform: 'scale(1)' }
+      ], { duration: dur, easing: 'ease-out' });
+    }
+    glow.animate([
+      { opacity: 0 },
+      { opacity: .3 + .55 * t, offset: .12 },
+      { opacity: .08,          offset: .3 },
+      { opacity: .2 + .35 * t, offset: .42 },
+      { opacity: 0 }
+    ], { duration: dur + 200, easing: 'ease-out' });
+    audio.beat(t);
+    setTimeout(heartbeat, period);
+  }
+
+  // ---- loading progress ----
+  // Replace `fakeProgress` with real progress (e.g. assets loaded / total) in a real app.
+  const tips = [
+    'Summoning the tides', 'Forging the trident', 'Calming the krakens',
+    'Charting the depths', 'Raising Atlantis', 'Gathering the storm'
+  ];
+  const fill = document.getElementById('fill');
+  const pct  = document.getElementById('pct');
+  const tip  = document.getElementById('tip');
+  let progress = 0, tipIndex = 0;
+
+  setInterval(() => {
+    if (progress >= 100) return;
+    tip.style.opacity = 0;
+    setTimeout(() => { if (progress >= 100) return; tipIndex = (tipIndex + 1) % tips.length; tip.textContent = tips[tipIndex]; tip.style.opacity = .8; }, 500);
+  }, 2200);
+
+  function fakeProgress() {
+    // uneven steps feel more like real loading than a smooth ramp (~15 s in total)
+    progress = Math.min(100, progress + Math.random() * 4.5);
+    setProgress(progress);
+    if (progress < 100) setTimeout(fakeProgress, 120 + Math.random() * 380);
+  }
+  // When he thrusts the trident, the water churns hard, then settles a bit rougher than before.
+  function surgeWaves() {
+    const map = document.getElementById('rippleMap');
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const from = 16, peak = 42, rest = 22, start = performance.now() + 750;
+    (function tick(now) {
+      const t = (now - start) / 1600;               // 0..1 over 1.6s
+      let s = from;
+      if (t > 0) s = t < .2 ? from + (peak - from) * (t / .2)
+                            : rest + (peak - rest) * Math.max(0, 1 - (t - .2) / .8) ** 2;
+      map.setAttribute('scale', s.toFixed(1));
+      if (t < 1) requestAnimationFrame(tick);
+    })(performance.now());
+  }
+
+  function setProgress(p) {
+    fill.style.width = p + '%';
+    pct.textContent = Math.floor(p) + '%';
+    vignette.style.setProperty('--tight', (p / 100) ** 2);
+    audio.tension(p / 100);
+    if (p >= 100) strike();
+  }
+
+  // 100%: "the beginning of the end".
+  //   0 ms            the heart stops; the world drains quiet while a riser builds and the dark closes in
+  //   HOLD_MS         Poseidon starts his wind-up (CSS lunge)
+  //   IMPACT_MS       the thrust lands: the strike sound, flash, quake, darkness slams shut
+  //   +3.6 s          a distant aftershock
+  //   +6.5 s          the rumble has died, only the low dread hum remains: "Ready for battle"
+  const HOLD_MS = 1100;                  // the stillness before he moves
+  const THRUST_MS = 740;                 // lunge start → its forward peak (see @keyframes lunge)
+  const IMPACT_MS = HOLD_MS + THRUST_MS;
+  const READY_AFTER_MS = 6500;           // how long the aftermath plays out before "Ready for battle"
+  const stage = document.getElementById('stage');
+
+  function quake(power) {
+    if (reduceMotion) return;
+    const frames = [];
+    for (let i = 0; i < 16; i++) {
+      const a = (1 - i / 16) ** 1.6 * 13 * power;          // violent, then dying away
+      frames.push({ transform: `translate(${((Math.random() * 2 - 1) * a).toFixed(1)}px, ${((Math.random() * 2 - 1) * a).toFixed(1)}px)` });
+    }
+    frames.push({ transform: 'none' });
+    stage.animate(frames, { duration: 1300 * Math.max(.6, power) });
+  }
+  function setDark(level, seconds) {
+    vignette.style.transitionDuration = seconds + 's';
+    vignette.style.setProperty('--tight', level);
+  }
+
+  function strike() {
+    beating = false;
+    tip.style.opacity = 0;
+    setDark(1.35, IMPACT_MS / 1000);                    // the dark creeps in during the build-up
+    audio.strike(IMPACT_MS / 1000);
+    setTimeout(() => { document.body.classList.add('battle'); surgeWaves(); }, HOLD_MS);
+    setTimeout(() => {
+      document.body.classList.add('impact');
+      setDark(2, .1);                                    // slam
+      quake(1);
+      setTimeout(() => setDark(.9, 5), 350);             // ...and only slowly lifts
+    }, IMPACT_MS);
+    setTimeout(() => quake(.3), IMPACT_MS + 3600);       // aftershock
+    setTimeout(() => {
+      tip.textContent = 'Ready for battle';
+      tip.style.opacity = .8;
+      document.body.classList.add('ready');
+      const go = () => {
+        document.body.classList.add('leaving');
+        audio.fadeOut();
+        removeEventListener('keydown', go); removeEventListener('pointerdown', go);
+        // after the dive animation, hand off to the game / app here
+      };
+      addEventListener('keydown', go); addEventListener('pointerdown', go);
+    }, IMPACT_MS + READY_AFTER_MS);
+  }
+
+  // ---- "Tap to awaken": nothing starts until the visitor taps/clicks or presses a key ----
+  const awakenBtn = document.getElementById('awaken');
+  let awake = false;
+  function awaken(e) {
+    if (awake) return;
+    awake = true;
+    e?.preventDefault();
+    removeEventListener('keydown', onKey);
+    if (!userMuted) soundOn();          // allowed now: this is inside the visitor's own tap/key press
+    document.body.classList.add('awake');
+    // release focus so "Press any key" at the end isn't swallowed by a focused button;
+    // the sound button is still reachable with Tab
+    awakenBtn.blur();
+    // the first heartbeat lands in the dark as the emblem starts to rise, then loading begins
+    setTimeout(heartbeat, 500);
+    setTimeout(fakeProgress, 1400);
+  }
+  function onKey(e) {
+    if (e.key === 'Tab' || e.metaKey || e.ctrlKey || e.altKey) return;  // leave browser/OS shortcuts alone
+    awaken(e);
+  }
+  awakenBtn.addEventListener('click', awaken);
+  addEventListener('keydown', onKey);
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "assets": [
+    { "asset_id": "370c1bf2-dcd5-42b9-bce2-80e56cf4fac2", "label": "Poseidon figure crop (800x830 at x270,y0 of poseidon.webp)" },
+    { "asset_id": "48b932b3-58f9-5b0b-afe3-9632e1dc5e11", "sha12": "75871a990ecc", "label": "poseidon-figure.png - background removed figure (used by loading screen)" },
+    { "asset_id": "69f26834-90eb-44be-9653-69cca3508eb4", "label": "Poseidon emblem source upload" },
+    { "asset_id": "5bb9fee8-f43d-547e-abee-30c8e8989c4c", "sha12": "fda55e9bb26c", "label": "whole emblem background removed (not kept locally)" }
+  ]
+}
